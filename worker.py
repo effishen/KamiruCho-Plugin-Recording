@@ -166,7 +166,7 @@ def run(db, op, req):
     cfg = db.execute("SELECT * FROM policy").fetchone()
     if op == "check":
         import capture
-        required = ("appsrc", "h264parse", "taginject", "splitmuxsink", "mp4mux", "rtppcmadepay",
+        required = ("appsrc", "h264parse", "h265parse", "filesink", "taginject", "splitmuxsink", "mp4mux", "rtppcmadepay",
                     "alawdec", "audioconvert", "audioresample", "avenc_aac", "aacparse")
         require(all(capture.Gst.ElementFactory.find(name) for name in required), "codec_missing")
         return {"ready": True}

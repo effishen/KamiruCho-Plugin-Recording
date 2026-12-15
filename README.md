@@ -4,18 +4,24 @@ This optional [KamiruCho](https://github.com/effishen/KamiruCho) plugin records 
 
 ## Setup
 
-Use KamiruCho Core 0.1.0-dev.8 or later with plugin API 1. The Linux host needs Python 3.11 or later with SQLite and GStreamer bindings, Bubblewrap with user namespaces, GStreamer 1.22 or later with the good, bad and libav plugins, and FFprobe. On Ubuntu the extra packages include `python3-gi`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-libav`, `bubblewrap` and `ffmpeg`.
+Use KamiruCho Core 0.1.0-dev.16 or later with plugin API 1. The Linux host needs Python 3.11 or later with SQLite and GStreamer bindings, Bubblewrap with user namespaces, GStreamer 1.22 or later with the good, bad and libav plugins, and FFprobe. On Ubuntu the extra packages include `python3-gi`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-libav`, `bubblewrap` and `ffmpeg`.
 
 1. As an administrator, open **Plugins → Add**. Choose the signed .kcp file from the release. You can also select a verified package in **Discover**.
-2. In **Installed**, choose the cameras and whether to include audio. Video uses the shared main H.264 stream. Supported audio is PCMA converted to AAC.
+2. In **Installed**, choose the cameras and whether to include audio. Video uses the shared main H.264 or H.265 (HEVC) stream. Supported audio is PCMA converted to AAC. If PCMA is missing when a writer starts, it keeps video only. Check **System health** before relying on sound.
 3. Choose a retention policy. Click **Start recording**. You can close the browser. To end recording, choose **Stop recording**.
 4. Open **Recordings** to filter by camera or local date, play a clip, change speed, protect a local copy or export an MP4. Clips appear when the recorder closes each segment, normally about every 20 seconds.
 
 The worker has no camera credentials or network access. Grant History, Listen, Export and Delete separately in Core. Select clips for an incident to protect them. Use the timeline for synchronized review and the evidence editor for mute, region redaction and signed ZIP export.
 
+## Video quality
+
+Recording stores the camera's compressed video at the source resolution. The browser can play an HEVC recording through a local H.264 conversion up to 1080p. This leaves the original file and archive unchanged. Export the original for full quality. Its player must support the source codec. Turning off audio removes the audio track. Area redaction creates new video.
+
+Stop recording before you update. Update Core first. Review H.265 stream access on the plugin update screen and start recording again.
+
 ## Camera orientation
 
-With Core 0.1.0-dev.14 or later, select **Manage Kamirus → Edit → Orientation** and apply the camera setting. This closes the current segment on that camera. Capture resumes at the next usable key frame. A short gap can occur. New MP4 files carry the selected rotation or reflection in their display matrix. The original H.264 stream and older clips stay unchanged. Use a player that supports MP4 display matrices.
+Select **Manage Kamirus → Edit → Orientation** and apply the camera setting. This closes the current segment on that camera. Capture resumes at the next usable key frame. A short gap can occur. New MP4 files carry the selected rotation or reflection in their display matrix. The original video stream and older clips stay unchanged. Use a player that supports MP4 display matrices.
 
 ## Storage
 

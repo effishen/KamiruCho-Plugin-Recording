@@ -1,5 +1,6 @@
-"""Receive one assigned H.264 stream over a framed pipe and close playable MP4 segments."""
+"""Receive one assigned H.264 or HEVC stream over a framed pipe and close playable MP4 segments."""
 import fcntl
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -32,8 +33,8 @@ def room(db):
     return cfg
 
 
-def has_picture(buf):
-    """A parsed AVC access unit needs at least one coded slice."""
+def has_picture(buf, hevc):
+    """A parsed AVC or HEVC access unit needs at least one coded slice."""
     ok, mapping = buf.map(Gst.MapFlags.READ)
     if not ok:
         return False
@@ -46,7 +47,9 @@ def has_picture(buf):
             offset += 4
             if length == 0 or length > len(data) - offset:
                 return False
-            if data[offset] & 31 in (1, 2, 3, 4, 5, 19, 20, 21):
+            if hevc:
+                found |= length >= 2 and ((data[offset] >> 1) & 63) <= 31
+            elif data[offset] & 31 in (1, 2, 3, 4, 5, 19, 20, 21):
                 found = True
             offset += length
         return found and offset == len(data)
@@ -63,14 +66,15 @@ ORIENTATIONS = {
 }
 
 
-def pipeline(with_audio, prefix, orientation):
+def pipeline(with_audio, prefix, orientation, hevc):
+    codec, framing, sample = ("h265", "au", "hvc1") if hevc else ("h264", "nal", "avc")
     tag = ORIENTATIONS[orientation]
     transform = ("! taginject tags=image-orientation=" + tag) if tag else ""
     parts = f"""
         splitmuxsink name=out muxer="mp4mux fragment-duration=1000" max-size-time=20000000000
         appsrc name=video format=time is-live=true block=true max-bytes=4194304
-        caps=video/x-h264,stream-format=byte-stream,alignment=nal
-        ! h264parse name=parser config-interval=-1 ! video/x-h264,stream-format=avc,alignment=au
+        caps=video/x-{codec},stream-format=byte-stream,alignment={framing}
+        ! {codec}parse name=parser config-interval=-1 ! video/x-{codec},stream-format={sample},alignment=au
         {transform} ! queue max-size-time=3000000000 ! out.video
     """
     if with_audio:
@@ -92,7 +96,7 @@ def pipeline(with_audio, prefix, orientation):
         buf = info.get_buffer()
         # An EOF between a delimiter, SPS or PPS and the next picture can
         # flush only the headers. Such a buffer is not a video sample.
-        if not has_picture(buf):
+        if not has_picture(buf, hevc):
             return Gst.PadProbeReturn.DROP
         if buf.pts == Gst.CLOCK_TIME_NONE:
             duration = buf.duration if 0 < buf.duration < SECOND else SECOND // 15
@@ -103,6 +107,12 @@ def pipeline(with_audio, prefix, orientation):
 
     pipe.get_by_name("parser").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, repair)
     out = pipe.get_by_name("out")
+    # Hand completed fragments to the OS even on very low bitrate streams.
+    # Otherwise a whole short clip can stay in the writer's memory.
+    sink = Gst.ElementFactory.make("filesink")
+    require(sink is not None, "filesink")
+    sink.set_property("buffer-mode", 2)  # unbuffered
+    out.set_property("sink", sink)
     out.set_property("location", str(LOCAL / (prefix + "-%06d.partial")))
     return pipe
 
@@ -112,10 +122,27 @@ def frames():
     while header := stream.read(13):
         require(len(header) == 13, "short_header")
         track, pts, size = struct.unpack(">BQI", header)
-        require(track in (0, 1) and 0 < size <= 8 * 1024**2, "invalid_frame")
+        require(track in (0, 1, 3) and 0 < size <= 8 * 1024**2, "invalid_frame")
         buf = stream.read(size)
         require(len(buf) == size, "short_frame")
         yield track, pts, buf
+
+
+def random_access(frame):
+    track, _, data = frame
+    if track == 1:
+        return False
+    if track == 0:
+        offset = 4 if data.startswith(b"\0\0\0\1") else 3
+        return len(data) > offset and (data[offset] & 31) == 7
+    # HEVC access units can start with delimiters, parameter sets or SEI.
+    offset = 0
+    while (p := data.find(b"\0\0\1", offset)) != -1 and p + 5 <= len(data):
+        kind = (data[p + 3] >> 1) & 63
+        if kind <= 31:
+            return 16 <= kind <= 21
+        offset = p + 5
+    return False
 
 
 def complete_prefix(path):
@@ -161,7 +188,7 @@ def recover(db, camera):
                     "-select_streams", "v:0", "-show_entries", "stream=codec_name,duration",
                     "-of", "json", fixed.name], timeout=5)
                 video = json.loads(result)["streams"][0]
-                require(video["codec_name"] == "h264", "codec")
+                require(video["codec_name"] in ("h264", "hevc"), "codec")
                 end = min(int(time.time()), int(info.st_mtime))
                 start = end - max(1, round(float(video["duration"])))
                 ingest(db, room(db), dict(camera=camera, start=start, end=end), Path(fixed.name))
@@ -176,11 +203,37 @@ def capture(camera, audio, orientation):
     db = catalogue()
     room(db)
     recover(db, camera)
-    pipe = pipeline(audio, prefix, orientation)
+    source = frames()
+    # Wait for a parameter set or a random-access HEVC picture. Do not
+    # include audio received before the first decodable video.
+    start = next((frame for frame in source if random_access(frame)), None)
+    if start is None:
+        db.close()
+        return
+    hevc = start[0] == 3
+    epoch = time.time()
+    initial = [start]
+    if audio:
+        # A requested audio track may not exist. An unconnected audio input
+        # can produce an unreadable MP4. Bound the wait before opening it.
+        audio = False
+        limit = time.monotonic() + 1
+        size = len(start[2])
+        while time.monotonic() < limit and len(initial) < 192 and size < 4194304:
+            item = next(source, None)
+            if item is None:
+                break
+            initial.append(item)
+            if item[0] == 1:
+                audio = True
+                break
+            size += len(item[2])
+        if not audio:
+            notify("audio_unavailable")
+    pipe = pipeline(audio, prefix, orientation, hevc)
     bus = pipe.get_bus()
     inputs = [pipe.get_by_name("video"), pipe.get_by_name("audio")]
     opened = {}
-    epoch = time.time()
     last = [0, 0]
 
     def handle(msg):
@@ -221,16 +274,13 @@ def capture(camera, audio, orientation):
 
     try:
         require(pipe.set_state(Gst.State.PLAYING) != Gst.StateChangeReturn.FAILURE, "pipeline")
-        first = None
+        first = start[1]
         checked = 0
-        for track, pts, data in frames():
+        for track, pts, data in chain(initial, source):
+            require(track in (start[0], 1), "codec_changed")
+            track = int(track == 1)
             if track and not audio:
                 continue
-            if first is None:
-                if track or (data[4] if data.startswith(b"\0\0\0\1") else data[3]) & 31 != 7:
-                    continue
-                first = pts
-                epoch = time.time()
             if time.monotonic() - checked > 2:
                 room(db)
                 checked = time.monotonic()
@@ -240,8 +290,6 @@ def capture(camera, audio, orientation):
             require(inputs[track].emit("push-buffer", buf) == Gst.FlowReturn.OK, "write")
             while msg := bus.pop():
                 handle(msg)
-        if first is None:
-            return
         for src in inputs:
             if src is not None:
                 src.emit("end-of-stream")

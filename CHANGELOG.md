@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-dev.6 · Development preview
+
+- Accept original H.265 (HEVC) video from assigned cameras in addition to H.264. Use Core 0.1.0-dev.16 or later.
+- Start HEVC capture at a random access picture and store compressed video in the MP4 hvc1 format. Retain orientation, optional audio and interrupted segment recovery.
+- Save video without an audio track when a camera supplies no compatible audio at startup.
+- Send small fragments to the filesystem immediately to improve recovery of low-bitrate streams after a worker crash.
+
 ## 0.1.0-dev.5 · Development preview
 
 - Write per-camera orientation to new MP4 video tracks. Keep the camera bitstream intact.
