@@ -1,33 +1,30 @@
 # KamiruCho Recording
 
-Optional storage worker for [KamiruCho](https://github.com/effishen/KamiruCho). This development preview accepts closed MP4 segments. It keeps recent footage locally and copies segments to a separately granted archive. It has no camera credentials, capture service, background timer or GUI. Core can inspect the manifest. It does not automatically run this worker.
+This optional [KamiruCho](https://github.com/effishen/KamiruCho) plugin records continuous video from assigned cameras. It writes short fragmented MP4 files, keeps a searchable SQLite catalogue and can copy clips to a separate storage volume.
 
-## Storage policy
+## Setup
 
-- The default local window is 48 hours, measured from the end of the segment. Set `hours` to 24 for one day. Pinned segments stay local.
-- Pair one dedicated, empty archive directory. Check that the intended volume is mounted before pairing. The worker records a random volume marker. Later requests reject a missing or different marker.
-- A sweep copies pending segments immediately. It removes an expired local copy only after verifying the archive, its SHA-256 digest, length and metadata. The archive retains the MP4 and a JSON file with the stable camera ID, start and end times, size and checksum.
-- An unavailable destination can extend the local window. Without a paired archive, the worker retains local files. It reports low space and rejects new input at the configured reserve, initially 512 MiB. Keep the original input until the worker confirms success.
-- Use a private, local Linux filesystem for the buffer. The archive must support hard links and file and directory sync. The worker never overwrites a conflicting archive file. Use separate storage with suitable access controls and encryption. Checksums detect corruption. The worker does not encrypt or sign media.
+Use KamiruCho Core 0.1.0-dev.7 or later with plugin API 1. The Linux host needs Python 3.11 or later with SQLite and GStreamer bindings, Bubblewrap with user namespaces, GStreamer 1.22 or later with the good, bad and libav plugins, and FFprobe. On Ubuntu the extra packages include `python3-gi`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-libav`, `bubblewrap` and `ffmpeg`.
 
-## Source runner
+1. As an administrator, open **Plugins → Add**. Choose the signed .kcp file from the release. You can also select a verified package in **Discover**.
+2. In **Installed**, choose the cameras and whether to include audio. Video uses the shared main H.264 stream. Supported audio is PCMA converted to AAC.
+3. Choose a retention policy. Click **Start recording**. You can close the browser. To end recording, choose **Stop recording**.
+4. Open **Recordings** to filter by camera or local date, play a clip, change speed, protect a local copy or export an MP4. Clips appear when the recorder closes each segment, normally about every 20 seconds.
 
-Use a reviewed checkout on Linux with Python 3.11 or later, SQLite and Bubblewrap. Run as an ordinary account. Prepare a dedicated, empty, owner-only buffer directory and a distinct archive directory. Keep both outside the checkout. Use `--buffer DIR` on each call. Add `--archive DIR` only for archive actions and `--input FILE` for one closed segment.
+The worker has no camera credentials or network access. Administrators can access recordings. Viewer accounts are limited to their live permissions.
 
-`./recording-worker` accepts one JSON object on standard input and returns one on standard output. All requests use integer `api` 1 and an `op` from the table below. Replies include `ok` and an error code on failure. The process exits after one request. Run a sweep regularly to process pending copies and retention.
+## Storage
 
-| Operation | Other fields and grants |
-|---|---|
-| `describe`, `status` | Read version or local capacity, retention, counts and faults. |
-| `configure` | Set `hours` from 1 to 168 or `reserveBytes`. |
-| `pair` | Grant the intended archive. Pairing persists across runs. |
-| `ingest` | Grant the input file and supply `camera` as a UUID, plus `start` and `end` in integer Unix seconds. Retry with identical content and times if interrupted. |
-| `sweep` | Grant the paired archive. Optional `limit` from 1 to 256, default 64. A failed batch can include successful copies. |
-| `list` | Newest first with optional `limit` and `offset`. |
-| `pin` | Supply segment `id` and boolean `value`. |
-| `verify` | Supply segment `id` and grant the archive if a remote copy is indexed. |
+- **Expire locally** removes unprotected clips after the selected window while the plugin runs. The default is 48 hours. Choose 24 for one day.
+- **Keep locally** disables automatic deletion. Monitor available space. The worker pauses when free space approaches the reserve.
+- **Copy to archive** needs one dedicated, empty directory granted by the server operator. Confirm the volume is mounted before first use. The worker pairs the directory with a random marker. It verifies size, SHA-256 and metadata before removing an expired local copy. A missing or changed volume suspends archiving and preserves unarchived files. After pairing, local-only expiry is locked out.
+- The archive keeps each MP4 with a JSON file containing its camera ID, times, size and digest. Use private storage with encryption where required. Files are plaintext. Checksums detect corruption and do not authenticate authorship.
 
-The caller must validate the input format, enforce camera assignments and handle retries. This preview expects a trusted, exclusive buffer and archive. Only the packaged worker code, system tools, granted storage and optional read-only input are visible inside the worker namespace. No network access is required.
+The buffer requires a local Linux filesystem. The archive must support file and directory sync and hard links. A returning worker attempts to salvage complete fragments from interrupted files. A crash can lose the unfinished fragment.
+
+## Packaging
+
+The runtime package contains the manifest and three Python modules. The publisher signs the payload with both Ed25519 and ML-DSA-65 using OpenSSL 3.5 or later. Core checks its pinned public keys before installation and on startup. Unsigned source checkouts do not run automatically.
 
 ## License
 

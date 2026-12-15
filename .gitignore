@@ -2,7 +2,6 @@ __pycache__/
 *.pyc
 *.sqlite*
 *.db
-*.partial
 *.mp4
 *.mkv
 *.webm
@@ -15,3 +14,7 @@ __pycache__/
 /media/
 /archive/
 /input
+
+*.kcp
+*.partial
+*.repair

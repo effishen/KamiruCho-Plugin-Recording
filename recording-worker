@@ -48,7 +48,7 @@ def main():
            "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib",
            "--symlink", "usr/lib64", "/lib64", "--dev", "/dev", "--dir", "/package",
            "--bind", str(buffer), "/media"]
-    for name in ("worker.py", "storage.py", "kamirucho.json"):
+    for name in ("worker.py", "storage.py", "capture.py", "kamirucho.json"):
         file = ROOT / name
         if not stat.S_ISREG(file.lstat().st_mode):
             raise ValueError

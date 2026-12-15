@@ -2,18 +2,48 @@
   "id": "effishen.recording",
   "publisher": "effishen",
   "packageType": "plugin",
-  "version": "0.1.0-dev.1",
+  "version": "0.1.0-dev.2",
   "apiMin": 1,
   "apiMax": 1,
-  "platforms": ["linux-x86_64", "linux-aarch64"],
-  "dependencies": ["Python >= 3.11 with SQLite"],
-  "capabilities": ["segments.read", "recordings.write", "archive.write"],
-  "resources": {"memoryMiB": 128, "cpuPercent": 100},
+  "platforms": [
+    "linux-x86_64",
+    "linux-aarch64"
+  ],
+  "dependencies": [
+    "Python >= 3.11 with SQLite",
+    "Bubblewrap",
+    "GStreamer 1.22+ with PyGObject and FFmpeg codecs",
+    "FFprobe"
+  ],
+  "capabilities": [
+    "stream.h264",
+    "stream.pcma",
+    "recordings.write",
+    "archive.write"
+  ],
+  "resources": {
+    "memoryMiB": 512,
+    "cpuPercent": 100
+  },
   "entryPoint": "worker.py",
   "configuration": {
-    "hours": {"type": "integer", "minimum": 1, "maximum": 168, "default": 48},
-    "reserveBytes": {"type": "integer", "minimum": 0, "default": 536870912}
+    "hours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 168,
+      "default": 48
+    },
+    "reserveBytes": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 536870912
+    }
   },
-  "gui": [],
+  "gui": [
+    {
+      "view": "recording",
+      "label": "Recordings"
+    }
+  ],
   "updateSource": "https://github.com/effishen/KamiruCho-Plugin-Recording"
 }

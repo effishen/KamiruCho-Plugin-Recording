@@ -1,0 +1,230 @@
+"""Receive one assigned H.264 stream over a framed pipe and close playable MP4 segments."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import struct
+import stat
+import subprocess
+import tempfile
+import sys
+import time
+from uuid import UUID
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+from storage import LOCAL, Fault, available, require
+from worker import catalogue, ingest
+
+Gst.init(None)
+SECOND = Gst.SECOND
+
+
+def notify(event, **items):
+    print(json.dumps(dict(event=event, **items)), flush=True)
+
+
+def room(db):
+    cfg = db.execute("SELECT * FROM policy").fetchone()
+    require(available(LOCAL) > cfg["reserve"] + 64 * 1024**2, "space_low")
+    return cfg
+
+
+def pipeline(with_audio, prefix):
+    parts = """
+        splitmuxsink name=out muxer="mp4mux fragment-duration=1000" max-size-time=20000000000
+        appsrc name=video format=time is-live=true block=true max-bytes=4194304
+        caps=video/x-h264,stream-format=byte-stream,alignment=nal
+        ! h264parse name=parser config-interval=-1 ! video/x-h264,stream-format=avc,alignment=au
+        ! queue max-size-time=3000000000 ! out.video
+    """
+    if with_audio:
+        parts += """
+            appsrc name=audio format=time is-live=true block=true max-bytes=262144
+            caps=application/x-rtp,media=audio,clock-rate=8000,encoding-name=PCMA
+            ! rtppcmadepay ! alawdec ! audioconvert ! audioresample
+            ! audio/x-raw,rate=16000,channels=1 ! avenc_aac bitrate=32000
+            ! aacparse ! queue max-size-time=3000000000 ! out.audio_0
+        """
+    pipe = Gst.parse_launch(parts)
+    # Some senders put supplemental NALs after an IDR. The parser can then
+    # emit an access unit without a presentation timestamp. Keep the bitstream
+    # intact and infer a missing time only on the muxing branch.
+    previous = None
+
+    def repair(_pad, info):
+        nonlocal previous
+        buf = info.get_buffer()
+        if buf.pts == Gst.CLOCK_TIME_NONE:
+            duration = buf.duration if 0 < buf.duration < SECOND else SECOND // 15
+            buf.pts = buf.dts if buf.dts != Gst.CLOCK_TIME_NONE else (
+                previous + duration if previous is not None else 0)
+        previous = buf.pts
+        return Gst.PadProbeReturn.OK
+
+    pipe.get_by_name("parser").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, repair)
+    out = pipe.get_by_name("out")
+    out.set_property("location", str(LOCAL / (prefix + "-%06d.partial")))
+    return pipe
+
+
+def frames():
+    stream = sys.stdin.buffer
+    while header := stream.read(13):
+        require(len(header) == 13, "short_header")
+        track, pts, size = struct.unpack(">BQI", header)
+        require(track in (0, 1) and 0 < size <= 8 * 1024**2, "invalid_frame")
+        buf = stream.read(size)
+        require(len(buf) == size, "short_frame")
+        yield track, pts, buf
+
+
+def complete_prefix(path):
+    """Keep only complete MP4 boxes through the last fragment payload."""
+    size = path.lstat().st_size
+    require(0 < size <= 96 * 1024**2, "invalid_partial")
+    end = 0
+    with path.open("rb") as f:
+        while f.tell() + 8 <= size:
+            offset = f.tell()
+            length, kind = struct.unpack(">I4s", f.read(8))
+            if length == 1:
+                if offset + 16 > size:
+                    break
+                length, = struct.unpack(">Q", f.read(8))
+            if length < f.tell() - offset or offset + length > size:
+                break
+            f.seek(offset + length)
+            if kind == b"mdat":
+                end = f.tell()
+    require(end > 0, "no_fragment")
+    return end
+
+
+def recover(db, camera):
+    """Run under the single-camera writer lock. Preserve unverified input."""
+    for path in list(LOCAL.glob(".capture-" + camera + "-*.partial"))[:16]:
+        try:
+            info = path.lstat()
+            require(stat.S_ISREG(info.st_mode), "invalid_partial")
+            length = complete_prefix(path)
+            with tempfile.NamedTemporaryFile(dir=LOCAL, suffix=".repair") as fixed:
+                with path.open("rb") as src:
+                    left = length
+                    while left:
+                        chunk = src.read(min(left, 1024**2))
+                        require(chunk, "short_partial")
+                        fixed.write(chunk)
+                        left -= len(chunk)
+                fixed.flush()
+                result = subprocess.check_output([
+                    "/usr/bin/ffprobe", "-v", "quiet", "-protocol_whitelist", "file",
+                    "-select_streams", "v:0", "-show_entries", "stream=codec_name,duration",
+                    "-of", "json", fixed.name], timeout=5)
+                video = json.loads(result)["streams"][0]
+                require(video["codec_name"] == "h264", "codec")
+                end = min(int(time.time()), int(info.st_mtime))
+                start = end - max(1, round(float(video["duration"])))
+                ingest(db, room(db), dict(camera=camera, start=start, end=end), Path(fixed.name))
+            path.unlink()
+            notify("recovered")
+        except Exception:
+            notify("incomplete")
+
+
+def capture(camera, audio):
+    prefix = ".capture-" + camera + "-" + os.urandom(8).hex()
+    db = catalogue()
+    room(db)
+    recover(db, camera)
+    pipe = pipeline(audio, prefix)
+    bus = pipe.get_bus()
+    inputs = [pipe.get_by_name("video"), pipe.get_by_name("audio")]
+    opened = {}
+    epoch = time.time()
+    last = [0, 0]
+
+    def handle(msg):
+        if msg.type == Gst.MessageType.ERROR:
+            error, detail = msg.parse_error()
+            label = "no_pts" if "no PTS" in (detail or "") else "gst"
+            raise Fault(f"{label}_{msg.src.get_name()}_{error.code}")
+        if msg.type == Gst.MessageType.EOS:
+            return True
+        if msg.type != Gst.MessageType.ELEMENT:
+            return False
+        event = msg.get_structure()
+        if not event or not event.get_name().startswith("splitmuxsink-fragment-"):
+            return False
+        path = Path(event.get_string("location"))
+        require(path.parent == LOCAL and path.name.startswith(prefix), "invalid_output")
+        elapsed = event.get_value("running-time") / SECOND
+        if event.get_name().endswith("-opened"):
+            opened[path] = elapsed
+            notify("writing")
+        elif event.get_name().endswith("-closed"):
+            start = int(epoch + opened.pop(path))
+            end = max(start + 1, min(int(time.time()), round(epoch + elapsed)))
+            cfg = room(db)
+            reply = ingest(db, cfg, dict(camera=camera, start=start, end=end), path)
+            path.unlink()
+            notify("committed", id=reply["id"])
+        return False
+
+    try:
+        require(pipe.set_state(Gst.State.PLAYING) != Gst.StateChangeReturn.FAILURE, "pipeline")
+        first = None
+        checked = 0
+        for track, pts, data in frames():
+            if track and not audio:
+                continue
+            if first is None:
+                if track or (data[4] if data.startswith(b"\0\0\0\1") else data[3]) & 31 != 7:
+                    continue
+                first = pts
+                epoch = time.time()
+            if time.monotonic() - checked > 2:
+                room(db)
+                checked = time.monotonic()
+            buf = Gst.Buffer.new_wrapped(data)
+            last[track] = max(last[track], pts - first)
+            buf.pts = buf.dts = last[track]
+            require(inputs[track].emit("push-buffer", buf) == Gst.FlowReturn.OK, "write")
+            while msg := bus.pop():
+                handle(msg)
+        if first is None:
+            return
+        for src in inputs:
+            if src is not None:
+                src.emit("end-of-stream")
+        deadline = time.monotonic() + 7
+        while time.monotonic() < deadline:
+            msg = bus.timed_pop(SECOND // 4)
+            if msg is not None and handle(msg):
+                return
+        raise Fault("close_timeout")
+    finally:
+        pipe.set_state(Gst.State.NULL)
+        db.close()
+
+
+def main():
+    os.umask(0o077)
+    require(Path(__file__).resolve().parent == Path("/package"), "sandbox_required")
+    camera = UUID(sys.argv[1]).hex
+    fd = os.open(LOCAL / (".writer-" + camera), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        capture(camera, sys.argv[2] == "audio")
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        notify("failed", reason=str(exc) if isinstance(exc, Fault) else type(exc).__name__)
+        sys.exit(1)
