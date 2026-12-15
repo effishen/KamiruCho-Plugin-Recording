@@ -13,6 +13,8 @@ Use KamiruCho Core 0.1.0-dev.16 or later with plugin API 1. The Linux host needs
 
 The worker has no camera credentials or network access. Grant History, Listen, Export and Delete separately in Core. Select clips for an incident to protect them. Use the timeline for synchronized review and the evidence editor for mute, region redaction and signed ZIP export.
 
+Timeline times are local estimates. The recorder uses the video clock to place pictures within a recording and checks the final video duration when capture stops. Buffering, device clock drift and network delay can affect alignment between cameras. Check the original clip before relying on a particular time.
+
 ## Video quality
 
 Recording stores the camera's compressed video at the source resolution. The browser can play an HEVC recording through a local H.264 conversion up to 1080p. This leaves the original file and archive unchanged. Export the original for full quality. Its player must support the source codec. Turning off audio removes the audio track. Area redaction creates new video.

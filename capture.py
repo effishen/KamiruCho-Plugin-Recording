@@ -167,6 +167,60 @@ def complete_prefix(path):
     return end
 
 
+class PresentationClock:
+    """Map relative video time to the local timeline once per writer."""
+    def __init__(self):
+        self.wall = time.time()
+        self.started = time.monotonic()
+        self.lead = 0.0
+        self.fixed = False
+
+    def observe(self, pts):
+        # A new receiver can release buffered pictures together. Use the
+        # shortest observed delivery delay during startup. Never move a
+        # published boundary, or trust an arbitrary jump in the source clock.
+        if self.fixed or not 0 < pts <= 3 * SECOND:
+            return
+        lead = pts / SECOND - (time.monotonic() - self.started)
+        if self.lead < lead <= 1:
+            self.lead = lead
+
+    def interval(self, begin, finish, fps, duration_ms=None):
+        if not self.fixed:
+            # Timestamps mark the beginning of a picture. Fit the whole
+            # picture before its observed arrival. Limit the estimate for
+            # slow or unreliable frame rates.
+            self.wall -= min(1.0, self.lead + min(0.1, 1 / fps))
+        start = round((self.wall + begin) * 1000)
+        end = round((self.wall + finish) * 1000)
+        if duration_ms is not None:
+            # At EOS the final picture has its own duration. Preserve the
+            # complete video track, even when the source is slightly ahead.
+            end = start + duration_ms
+            advance = end - round(time.time() * 1000)
+            if 0 < advance <= 1000 and not self.fixed:
+                start -= advance
+                end -= advance
+            elif 0 < advance <= 500:
+                # An earlier segment has pinned this start. Finish only once
+                # the last sample can be indexed without dating it ahead.
+                time.sleep(advance / 1000)
+        self.fixed = True
+        return start, max(start + 1, min(end, round(time.time() * 1000)))
+
+
+def video_duration(path):
+    result = subprocess.check_output([
+        "/usr/bin/ffprobe", "-v", "quiet", "-protocol_whitelist", "file", "-f", "mov",
+        "-select_streams", "v:0", "-show_entries", "stream=codec_name,duration",
+        "-of", "json", path], timeout=2)
+    video = json.loads(result)["streams"][0]
+    require(video["codec_name"] in ("h264", "hevc"), "codec")
+    span = round(1000 * float(video["duration"]))
+    require(span > 0, "duration")
+    return span
+
+
 def recover(db, camera):
     """Run under the single-camera writer lock. Preserve unverified input."""
     for path in list(LOCAL.glob(".capture-" + camera + "-*.partial"))[:16]:
@@ -183,15 +237,12 @@ def recover(db, camera):
                         fixed.write(chunk)
                         left -= len(chunk)
                 fixed.flush()
-                result = subprocess.check_output([
-                    "/usr/bin/ffprobe", "-v", "quiet", "-protocol_whitelist", "file",
-                    "-select_streams", "v:0", "-show_entries", "stream=codec_name,duration",
-                    "-of", "json", fixed.name], timeout=5)
-                video = json.loads(result)["streams"][0]
-                require(video["codec_name"] in ("h264", "hevc"), "codec")
-                end = min(int(time.time()), int(info.st_mtime))
-                start = end - max(1, round(float(video["duration"])))
-                ingest(db, room(db), dict(camera=camera, start=start, end=end), Path(fixed.name))
+                span = video_duration(fixed.name)
+                end_ms = min(time.time_ns(), info.st_mtime_ns) // 1_000_000
+                start_ms = end_ms - span
+                ingest(db, room(db), dict(camera=camera, start=start_ms // 1000,
+                                           end=(end_ms + 999) // 1000, startMs=start_ms,
+                                           endMs=end_ms), Path(fixed.name))
             path.unlink()
             notify("recovered")
         except Exception:
@@ -211,7 +262,7 @@ def capture(camera, audio, orientation):
         db.close()
         return
     hevc = start[0] == 3
-    epoch = time.time()
+    clock = PresentationClock()
     initial = [start]
     if audio:
         # A requested audio track may not exist. An unconnected audio input
@@ -236,12 +287,42 @@ def capture(camera, audio, orientation):
     opened = {}
     last = [0, 0]
 
+    draining = False
+    pending = None
+
+    def publish(path, begin, finish, final=False):
+        measured = None
+        if final:
+            try:
+                measured = video_duration(path)
+            except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError,
+                    IndexError, OverflowError, Fault):
+                # Keep a completed segment if the optional timing probe fails.
+                pass
+        fps = 15.0
+        caps = pipe.get_by_name("parser").get_static_pad("src").get_current_caps()
+        if caps:
+            ok, n, d = caps.get_structure(0).get_fraction("framerate")
+            if ok and d and 0 < n/d <= 240:
+                fps = n / d
+        start_ms, end_ms = clock.interval(begin, finish, fps, measured)
+        start = start_ms // 1000
+        end = max(start + 1, (end_ms + 999) // 1000)
+        cfg = room(db)
+        reply = ingest(db, cfg, dict(camera=camera, start=start, end=end,
+                                      startMs=start_ms, endMs=end_ms, fps=fps), path)
+        path.unlink()
+        notify("committed", id=reply["id"])
+
     def handle(msg):
+        nonlocal pending
         if msg.type == Gst.MessageType.ERROR:
             error, detail = msg.parse_error()
             label = "no_pts" if "no PTS" in (detail or "") else "gst"
             raise Fault(f"{label}_{msg.src.get_name()}_{error.code}")
         if msg.type == Gst.MessageType.EOS:
+            if pending is not None:
+                publish(*pending, final=True)
             return True
         if msg.type != Gst.MessageType.ELEMENT:
             return False
@@ -255,21 +336,15 @@ def capture(camera, audio, orientation):
             opened[path] = elapsed
             notify("writing")
         elif event.get_name().endswith("-closed"):
-            start_ms = round((epoch + opened.pop(path)) * 1000)
-            end_ms = max(start_ms + 1, min(round(time.time()*1000), round((epoch+elapsed)*1000)))
-            start = start_ms // 1000
-            end = max(start+1, (end_ms+999)//1000)
-            fps = 15.0
-            caps = pipe.get_by_name("parser").get_static_pad("src").get_current_caps()
-            if caps:
-                ok, n, d = caps.get_structure(0).get_fraction("framerate")
-                if ok and d and 0 < n/d <= 240:
-                    fps = n/d
-            cfg = room(db)
-            reply = ingest(db, cfg, dict(camera=camera, start=start, end=end,
-                                          startMs=start_ms, endMs=end_ms, fps=fps), path)
-            path.unlink()
-            notify("committed", id=reply["id"])
+            part = (path, opened.pop(path), elapsed)
+            if draining:
+                # EOS can flush a split followed by a short final fragment.
+                # Only the last closed file gets a measured endpoint.
+                if pending is not None:
+                    publish(*pending)
+                pending = part
+            else:
+                publish(*part)
         return False
 
     try:
@@ -286,10 +361,13 @@ def capture(camera, audio, orientation):
                 checked = time.monotonic()
             buf = Gst.Buffer.new_wrapped(data)
             last[track] = max(last[track], pts - first)
+            if track == 0:
+                clock.observe(last[track])
             buf.pts = buf.dts = last[track]
             require(inputs[track].emit("push-buffer", buf) == Gst.FlowReturn.OK, "write")
             while msg := bus.pop():
                 handle(msg)
+        draining = True
         for src in inputs:
             if src is not None:
                 src.emit("end-of-stream")

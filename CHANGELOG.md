@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-dev.7 · Development preview
+
+- Account for buffered video at startup when placing new recordings on the timeline.
+- Include the last picture in the final clip interval when recording stops. Keep earlier segment boundaries fixed.
+- Use millisecond timing when recovering complete fragments after an interrupted write. Existing recordings and catalogue entries stay unchanged.
+
 ## 0.1.0-dev.6 · Development preview
 
 - Accept original H.265 (HEVC) video from assigned cameras in addition to H.264. Use Core 0.1.0-dev.16 or later.
