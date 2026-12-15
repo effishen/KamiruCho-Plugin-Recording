@@ -32,6 +32,28 @@ def room(db):
     return cfg
 
 
+def has_picture(buf):
+    """A parsed AVC access unit needs at least one coded slice."""
+    ok, mapping = buf.map(Gst.MapFlags.READ)
+    if not ok:
+        return False
+    try:
+        data = mapping.data
+        offset = 0
+        found = False
+        while offset + 4 < len(data):
+            length, = struct.unpack_from(">I", data, offset)
+            offset += 4
+            if length == 0 or length > len(data) - offset:
+                return False
+            if data[offset] & 31 in (1, 2, 3, 4, 5, 19, 20, 21):
+                found = True
+            offset += length
+        return found and offset == len(data)
+    finally:
+        buf.unmap(mapping)
+
+
 def pipeline(with_audio, prefix):
     parts = """
         splitmuxsink name=out muxer="mp4mux fragment-duration=1000" max-size-time=20000000000
@@ -57,6 +79,10 @@ def pipeline(with_audio, prefix):
     def repair(_pad, info):
         nonlocal previous
         buf = info.get_buffer()
+        # An EOF between a delimiter, SPS or PPS and the next picture can
+        # flush only the headers. Such a buffer is not a video sample.
+        if not has_picture(buf):
+            return Gst.PadProbeReturn.DROP
         if buf.pts == Gst.CLOCK_TIME_NONE:
             duration = buf.duration if 0 < buf.duration < SECOND else SECOND // 15
             buf.pts = buf.dts if buf.dts != Gst.CLOCK_TIME_NONE else (

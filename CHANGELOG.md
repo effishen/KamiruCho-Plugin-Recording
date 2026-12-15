@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-dev.4 · Development preview
+
+- Skip header-only H.264 buffers when closing a segment. Preserve complete pictures and the original audio policy.
+- This applies to new recordings. Existing media and catalogue entries stay unchanged.
+
 ## 0.1.0-dev.3 · Development preview
 
 - Require Core 0.1.0-dev.8 or later. Accept scheduling and event-driven stream starts, millisecond timing and per-camera retention limits.
