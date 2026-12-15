@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.sqlite*
+*.db
+*.partial
+*.mp4
+*.mkv
+*.webm
+*.log
+*.key
+*.env
+*.pem
+*.crt
+*.zip
+/media/
+/archive/
+/input
