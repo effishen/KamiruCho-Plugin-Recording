@@ -54,13 +54,24 @@ def has_picture(buf):
         buf.unmap(mapping)
 
 
-def pipeline(with_audio, prefix):
-    parts = """
+# MP4 track matrices carry these transforms without decoding camera video.
+ORIENTATIONS = {
+    "normal": "",
+    "rotate180": "rotate-180",
+    "mirror": "flip-rotate-0",
+    "vertical": "flip-rotate-180",
+}
+
+
+def pipeline(with_audio, prefix, orientation):
+    tag = ORIENTATIONS[orientation]
+    transform = ("! taginject tags=image-orientation=" + tag) if tag else ""
+    parts = f"""
         splitmuxsink name=out muxer="mp4mux fragment-duration=1000" max-size-time=20000000000
         appsrc name=video format=time is-live=true block=true max-bytes=4194304
         caps=video/x-h264,stream-format=byte-stream,alignment=nal
         ! h264parse name=parser config-interval=-1 ! video/x-h264,stream-format=avc,alignment=au
-        ! queue max-size-time=3000000000 ! out.video
+        {transform} ! queue max-size-time=3000000000 ! out.video
     """
     if with_audio:
         parts += """
@@ -160,12 +171,12 @@ def recover(db, camera):
             notify("incomplete")
 
 
-def capture(camera, audio):
+def capture(camera, audio, orientation):
     prefix = ".capture-" + camera + "-" + os.urandom(8).hex()
     db = catalogue()
     room(db)
     recover(db, camera)
-    pipe = pipeline(audio, prefix)
+    pipe = pipeline(audio, prefix, orientation)
     bus = pipe.get_bus()
     inputs = [pipe.get_by_name("video"), pipe.get_by_name("audio")]
     opened = {}
@@ -249,10 +260,12 @@ def main():
     os.umask(0o077)
     require(Path(__file__).resolve().parent == Path("/package"), "sandbox_required")
     camera = UUID(sys.argv[1]).hex
+    orientation = sys.argv[3] if len(sys.argv) > 3 else "normal"
+    require(orientation in ORIENTATIONS, "orientation")
     fd = os.open(LOCAL / (".writer-" + camera), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        capture(camera, sys.argv[2] == "audio")
+        capture(camera, sys.argv[2] == "audio", orientation)
     finally:
         os.close(fd)
 

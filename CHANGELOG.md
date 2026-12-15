@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-dev.5 · Development preview
+
+- Write per-camera orientation to new MP4 video tracks. Keep the camera bitstream intact.
+- Accept the optional setting from Core 0.1.0-dev.14. Earlier hosts keep the original view.
+- Check the GStreamer tag injector before installation.
+
 ## 0.1.0-dev.4 · Development preview
 
 - Skip header-only H.264 buffers when closing a segment. Preserve complete pictures and the original audio policy.

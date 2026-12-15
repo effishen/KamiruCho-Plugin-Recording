@@ -13,6 +13,10 @@ Use KamiruCho Core 0.1.0-dev.8 or later with plugin API 1. The Linux host needs 
 
 The worker has no camera credentials or network access. Grant History, Listen, Export and Delete separately in Core. Select clips for an incident to protect them. Use the timeline for synchronized review and the evidence editor for mute, region redaction and signed ZIP export.
 
+## Camera orientation
+
+With Core 0.1.0-dev.14 or later, select **Manage Kamirus → Edit → Orientation** and apply the camera setting. This closes the current segment on that camera. Capture resumes at the next usable key frame. A short gap can occur. New MP4 files carry the selected rotation or reflection in their display matrix. The original H.264 stream and older clips stay unchanged. Use a player that supports MP4 display matrices.
+
 ## Storage
 
 - Expand an assigned camera to override retention or set a local quota. An overnight schedule starts on the selected day. On event, use **Send event** to test capture. Each new trigger extends the recording.
