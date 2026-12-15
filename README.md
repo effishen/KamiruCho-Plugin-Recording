@@ -1,30 +1,31 @@
 # KamiruCho Recording
 
-This optional [KamiruCho](https://github.com/effishen/KamiruCho) plugin records continuous video from assigned cameras. It writes short fragmented MP4 files, keeps a searchable SQLite catalogue and can copy clips to a separate storage volume.
+This optional [KamiruCho](https://github.com/effishen/KamiruCho) plugin records continuous, scheduled or event video from assigned cameras. It writes short fragmented MP4 files, keeps a searchable SQLite catalogue and can copy clips to a separate storage volume.
 
 ## Setup
 
-Use KamiruCho Core 0.1.0-dev.7 or later with plugin API 1. The Linux host needs Python 3.11 or later with SQLite and GStreamer bindings, Bubblewrap with user namespaces, GStreamer 1.22 or later with the good, bad and libav plugins, and FFprobe. On Ubuntu the extra packages include `python3-gi`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-libav`, `bubblewrap` and `ffmpeg`.
+Use KamiruCho Core 0.1.0-dev.8 or later with plugin API 1. The Linux host needs Python 3.11 or later with SQLite and GStreamer bindings, Bubblewrap with user namespaces, GStreamer 1.22 or later with the good, bad and libav plugins, and FFprobe. On Ubuntu the extra packages include `python3-gi`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-libav`, `bubblewrap` and `ffmpeg`.
 
 1. As an administrator, open **Plugins → Add**. Choose the signed .kcp file from the release. You can also select a verified package in **Discover**.
 2. In **Installed**, choose the cameras and whether to include audio. Video uses the shared main H.264 stream. Supported audio is PCMA converted to AAC.
 3. Choose a retention policy. Click **Start recording**. You can close the browser. To end recording, choose **Stop recording**.
 4. Open **Recordings** to filter by camera or local date, play a clip, change speed, protect a local copy or export an MP4. Clips appear when the recorder closes each segment, normally about every 20 seconds.
 
-The worker has no camera credentials or network access. Administrators can access recordings. Viewer accounts are limited to their live permissions.
+The worker has no camera credentials or network access. Grant History, Listen, Export and Delete separately in Core. Select clips for an incident to protect them. Use the timeline for synchronized review and the evidence editor for mute, region redaction and signed ZIP export.
 
 ## Storage
 
+- Expand an assigned camera to override retention or set a local quota. An overnight schedule starts on the selected day. On event, use **Send event** to test capture. Each new trigger extends the recording.
 - **Expire locally** removes unprotected clips after the selected window while the plugin runs. The default is 48 hours. Choose 24 for one day.
 - **Keep locally** disables automatic deletion. Monitor available space. The worker pauses when free space approaches the reserve.
-- **Copy to archive** needs one dedicated, empty directory granted by the server operator. Confirm the volume is mounted before first use. The worker pairs the directory with a random marker. It verifies size, SHA-256 and metadata before removing an expired local copy. A missing or changed volume suspends archiving and preserves unarchived files. After pairing, local-only expiry is locked out.
+- **Copy to archive** supports a dedicated local directory or an Ubuntu-mounted share. Open **Installed → Recording → Storage → Add archive location**. Select the type and enter the host directory. For SMB, NFS or SSHFS, mount the share under `/mnt` or `/media` and grant the service user read and write access first. Keep credentials on the host. Use **Test location** and **Save location**, then select **Copy to archive** and apply. The default `media/archive` directory shares the workspace disk. Use a separate volume to free local space. The worker pairs the directory with a random marker. It verifies size, SHA-256 and metadata before removing an expired local copy. A missing or changed volume suspends archiving and preserves unarchived files. After pairing, local-only expiry is locked out.
 - The archive keeps each MP4 with a JSON file containing its camera ID, times, size and digest. Use private storage with encryption where required. Files are plaintext. Checksums detect corruption and do not authenticate authorship.
 
-The buffer requires a local Linux filesystem. The archive must support file and directory sync and hard links. A returning worker attempts to salvage complete fragments from interrupted files. A crash can lose the unfinished fragment.
+The buffer requires a local Linux filesystem. The archive must support file and directory sync with hard links or an atomic no-replace rename. A returning worker attempts to salvage complete fragments from interrupted files. A crash can lose the unfinished fragment.
 
 ## Packaging
 
-The runtime package contains the manifest and three Python modules. The publisher signs the payload with both Ed25519 and ML-DSA-65 using OpenSSL 3.5 or later. Core checks its pinned public keys before installation and on startup. Unsigned source checkouts do not run automatically.
+The runtime package contains the manifest and four Python modules. The publisher signs the payload with both Ed25519 and ML-DSA-65 using OpenSSL 3.5 or later. Core checks its pinned public keys before installation and on startup. Unsigned source checkouts do not run automatically.
 
 ## License
 

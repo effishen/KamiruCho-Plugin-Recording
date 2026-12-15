@@ -165,10 +165,19 @@ def capture(camera, audio):
             opened[path] = elapsed
             notify("writing")
         elif event.get_name().endswith("-closed"):
-            start = int(epoch + opened.pop(path))
-            end = max(start + 1, min(int(time.time()), round(epoch + elapsed)))
+            start_ms = round((epoch + opened.pop(path)) * 1000)
+            end_ms = max(start_ms + 1, min(round(time.time()*1000), round((epoch+elapsed)*1000)))
+            start = start_ms // 1000
+            end = max(start+1, (end_ms+999)//1000)
+            fps = 15.0
+            caps = pipe.get_by_name("parser").get_static_pad("src").get_current_caps()
+            if caps:
+                ok, n, d = caps.get_structure(0).get_fraction("framerate")
+                if ok and d and 0 < n/d <= 240:
+                    fps = n/d
             cfg = room(db)
-            reply = ingest(db, cfg, dict(camera=camera, start=start, end=end), path)
+            reply = ingest(db, cfg, dict(camera=camera, start=start, end=end,
+                                          startMs=start_ms, endMs=end_ms, fps=fps), path)
             path.unlink()
             notify("committed", id=reply["id"])
         return False

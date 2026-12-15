@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-FILES = ("kamirucho.json", "worker.py", "storage.py", "capture.py")
+FILES = ("kamirucho.json", "worker.py", "storage.py", "capture.py", "library.py")
 root = Path(__file__).resolve().parent
 
 

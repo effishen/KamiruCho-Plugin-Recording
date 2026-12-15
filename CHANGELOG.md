@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0-dev.2 · Development preview
+## 0.1.0-dev.3 · Development preview
+
+- Require Core 0.1.0-dev.8 or later. Accept scheduling and event-driven stream starts, millisecond timing and per-camera retention limits.
+- Support local and mounted-share checks, safe retries, timeline queries, protected incident notes, storage accounting and index recovery.
+- Support the updated permissions and export tools in Core. The worker still runs without network or camera credentials.
+
+## 0.1.0-dev.2
 
 - Record shared H.264 video and optional PCMA audio into short MP4 segments.
 - Add local expiry, protected clips, archive playback and recovery of complete fragments after interruption.

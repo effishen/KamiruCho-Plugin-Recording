@@ -1,6 +1,5 @@
 """One bounded recording storage request per process. See README for grants."""
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,8 +10,9 @@ import time
 from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import library
 from storage import (ARCHIVE, LOCAL, INPUT, Fault, available, check_volume, copy,
-                     directory, matches, metadata, pair, require, segment_name, sync_dir)
+                     directory, key, matches, metadata, pair, probe, require, segment_name, sync_dir)
 
 MANIFEST = json.loads(Path(__file__).with_name("kamirucho.json").read_bytes())
 API = 1
@@ -35,6 +35,7 @@ def catalogue():
     db = sqlite3.connect(path, timeout=1, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.executescript("""
+        PRAGMA foreign_keys=ON;
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS policy(
@@ -54,6 +55,7 @@ def catalogue():
         CREATE INDEX IF NOT EXISTS by_time ON clips(end,id);
         CREATE INDEX IF NOT EXISTS queue ON clips(state,attempted,end);
     """)
+    db.executescript(library.SCHEMA)
     db.execute("INSERT OR IGNORE INTO policy(singleton,token) VALUES(1,?)",
                (secrets.token_hex(32),))
     return db
@@ -61,7 +63,7 @@ def catalogue():
 
 def clip(db, ident):
     require(isinstance(ident, str) and len(ident) == 64, "invalid_id")
-    row = db.execute("SELECT * FROM clips WHERE id=?", (ident,)).fetchone()
+    row = db.execute("SELECT * FROM library WHERE id=?", (ident,)).fetchone()
     require(row is not None, "unknown_segment")
     segment_name(row)
     return row
@@ -71,8 +73,12 @@ def ingest(db, cfg, req, source=INPUT):
     camera = UUID(req["camera"]).hex
     end = integer(req["end"], 1, int(time.time()) + (1 if source != INPUT else 0))
     start = integer(req["start"], 0, end - 1)
-    ident = hashlib.sha256(f"{camera}/{start}/{end}".encode()).hexdigest()
-    row = db.execute("SELECT * FROM clips WHERE id=?", (ident,)).fetchone()
+    start_ms = integer(req.get("startMs", start * 1000), start * 1000, start * 1000 + 999)
+    end_ms = integer(req.get("endMs", end * 1000), start_ms + 1, end * 1000 + 999)
+    fps = float(req.get("fps", 15))
+    require(0 < fps <= 240, "invalid_timing")
+    ident = key(camera, start_ms, end_ms) if "startMs" in req or "endMs" in req else key(camera, start, end)
+    row = db.execute("SELECT * FROM library WHERE id=?", (ident,)).fetchone()
     if row is not None:
         matches(source, row["digest"], row["bytes"])
         if row["state"] != "archive":
@@ -83,13 +89,13 @@ def ingest(db, cfg, req, source=INPUT):
             metadata(row)
         return {"id": ident, "state": row["state"]}
     digest, size = copy(source, LOCAL, ident + ".mp4", cfg["reserve"])
-    db.execute("""INSERT INTO clips(id,camera,start,end,digest,bytes)
-                  VALUES (?,?,?,?,?,?)""", (ident, camera, start, end, digest, size))
+    library.index_clip(db, dict(id=ident, camera=camera, start=start, end=end,
+                                digest=digest, bytes=size), start_ms, end_ms, fps)
     log("commit", "verified", ident)
     return {"id": ident, "state": "local"}
 
 
-def reconcile(row, cfg, cutoff, volume):
+def reconcile(row, cfg, volume):
     name = segment_name(row)
     local, remote = LOCAL / name, ARCHIVE / name
     expected = row["digest"], row["bytes"]
@@ -104,12 +110,13 @@ def reconcile(row, cfg, cutoff, volume):
     # A crash between unlink and the database commit can leave an archive-only file.
     if not local.exists():
         return "archive"
-    if row["pinned"] or row["end"] > cutoff:
+    if not row["expire"]:
         return "both"
     checked = matches(local, *expected)
     require(os.path.samestat(checked, local.lstat()), "source_changed")
     require(check_volume(cfg["token"]) == volume, "volume_changed")
     local.unlink()
+    library.remove_sidecar(row)
     sync_dir(LOCAL)
     log("evict", "verified", row["id"])
     return "archive"
@@ -118,16 +125,13 @@ def reconcile(row, cfg, cutoff, volume):
 def sweep(db, cfg, req):
     require(cfg["paired"], "unpaired")
     volume = check_volume(cfg["token"])
-    cutoff = int(time.time()) - cfg["hours"] * 3600
     limit = integer(req.get("limit", 64), 1, 256)
-    rows = db.execute("""SELECT * FROM clips WHERE state='local'
-        OR (state='both' AND pinned=0 AND end<=?)
-        ORDER BY attempted,end,id LIMIT ?""", (cutoff, limit)).fetchall()
+    rows = library.due(db, cfg, True, limit)
     result = {"checked": len(rows), "evicted": 0, "failed": 0}
     for row in rows:
         state, fault = row["state"], None
         try:
-            state = reconcile(row, cfg, cutoff, volume)
+            state = reconcile(row, cfg, volume)
             result["evicted"] += int(state == "archive")
         except (Fault, OSError) as exc:
             fault = str(exc) if isinstance(exc, Fault) else "storage_io"
@@ -143,16 +147,15 @@ def sweep(db, cfg, req):
 def rotate(db, cfg):
     # Local-only expiry requires explicit opt-in from the administrator.
     require(not cfg["paired"], "archive_required")
-    cutoff = int(time.time()) - cfg["hours"] * 3600
     removed = 0
-    for row in db.execute("""SELECT * FROM clips WHERE state='local'
-        AND end<=? AND pinned=0 ORDER BY end LIMIT 128""", (cutoff,)).fetchall():
+    for row in library.due(db, cfg, False, 128):
         path = LOCAL / segment_name(row)
         if path.exists():
             checked = matches(path, row["digest"], row["bytes"])
             require(os.path.samestat(checked, path.lstat()), "source_changed")
             path.unlink()
-            sync_dir(LOCAL)
+        library.remove_sidecar(row)
+        sync_dir(LOCAL)
         db.execute("DELETE FROM clips WHERE id=?", (row["id"],))
         log("expire", "local", row["id"])
         removed += 1
@@ -168,15 +171,19 @@ def run(db, op, req):
         require(all(capture.Gst.ElementFactory.find(name) for name in required), "codec_missing")
         return {"ready": True}
     if op == "status":
-        return {"hours": cfg["hours"], "reserveBytes": cfg["reserve"],
+        return {"capacity": library.capacity(db), "hours": cfg["hours"], "reserveBytes": cfg["reserve"],
                 "paired": bool(cfg["paired"]), "freeBytes": available(LOCAL),
                 "counts": dict(db.execute("SELECT state,count(*) FROM clips GROUP BY state")),
                 "faults": db.execute("SELECT count(*) FROM clips WHERE fault IS NOT NULL").fetchone()[0]}
     if op == "configure":
         hours = integer(req.get("hours", cfg["hours"]), 1, 168)
         reserve = integer(req.get("reserveBytes", cfg["reserve"]), 0, 2**63-1)
-        db.execute("UPDATE policy SET hours=?,reserve=?", (hours, reserve))
+        library.configure(db, req, hours, reserve)
         return {"hours": hours, "reserveBytes": reserve}
+    if op == "probe":
+        result = probe(cfg["token"], cfg["paired"])
+        require(result["freeBytes"] >= cfg["reserve"] + 64 * 1024**2, "space_low")
+        return result
     if op == "pair":
         if cfg["paired"]:
             check_volume(cfg["token"])
@@ -203,7 +210,9 @@ def run(db, op, req):
         if remote:
             check_volume(cfg["token"])
             metadata(row)
-        return {"remote": remote, "digest": row["digest"], "bytes": row["bytes"]}
+        return {"remote": remote, "camera": row["camera"], "start": row["start"], "end": row["end"],
+                "startMs": row["startMs"], "endMs": row["endMs"], "fps": row["fps"],
+                "digest": row["digest"], "bytes": row["bytes"]}
     if op == "sweep":
         return sweep(db, cfg, req)
     if op == "verify":
@@ -216,22 +225,38 @@ def run(db, op, req):
             matches(ARCHIVE / name, row["digest"], row["bytes"])
             metadata(row)
         return {"state": row["state"], "bytes": row["bytes"]}
-    if op == "list":
-        offset = integer(req.get("offset", 0), 0, 2**63-1)
-        limit = integer(req.get("limit", 64), 1, 256)
-        camera = UUID(req["camera"]).hex if req.get("camera") else ""
-        since = integer(req.get("since", 0), 0, 2**63-1)
-        until = integer(req.get("until", 2**63-1), since, 2**63-1)
-        query = """SELECT id,camera,start,end,bytes,pinned,state,fault FROM clips
-            WHERE end>? AND start<? AND (?='' OR camera=?) AND pinned>=?
-            ORDER BY end DESC,id LIMIT ? OFFSET ?"""
-        rows = db.execute(query, (since, until, camera, camera,
-                                  int(req.get("pinned") is True), limit + 1, offset)).fetchall()
-        return {"clips": [dict(row) for row in rows[:limit]], "more": len(rows) > limit}
+    if op in {"list", "timeline"}:
+        return library.query(db, req, op == "timeline")
+    if op == "rebuild":
+        return library.rebuild(db, cfg, req.get("archive") is True, req.get("cursor", ""))
+    if op == "incidents":
+        return library.incidents(db)
+    if op == "incident":
+        return library.save_incident(db, req)
+    if op == "release":
+        return library.release_incident(db, req)
+    if op == "owner":
+        row = clip(db, req["id"])
+        return {"camera": row["camera"]}
+    if op == "delete":
+        row = clip(db, req["id"])
+        require(req.get("confirm") is True, "confirmation_required")
+        require(row["state"] == "local", "archive_retained")
+        require(not row["pinned"] and not db.execute(
+            "SELECT 1 FROM holdings WHERE clip=?", (row["id"],)).fetchone(), "protected")
+        path = LOCAL / segment_name(row)
+        checked = matches(path, row["digest"], row["bytes"])
+        require(os.path.samestat(checked, path.lstat()), "source_changed")
+        path.unlink()
+        library.remove_sidecar(row)
+        sync_dir(LOCAL)
+        db.execute("DELETE FROM clips WHERE id=?", (row["id"],))
+        return {"removed": row["id"]}
     raise Fault("unknown_operation")
 
 
-OPS = {"describe", "check", "pair", "configure", "ingest", "pin", "sweep", "rotate", "open", "list", "status", "verify"}
+OPS = {"probe", "timeline", "rebuild", "incidents", "incident", "release", "owner", "delete",
+       "describe", "check", "pair", "configure", "ingest", "pin", "sweep", "rotate", "open", "list", "status", "verify"}
 
 
 def dispatch(req):
@@ -245,7 +270,7 @@ def dispatch(req):
     require(Path(__file__).resolve().parent == Path("/package"), "sandbox_required")
     db = catalogue()
     try:
-        if op in {"list", "status", "verify", "open", "check"}:
+        if op in {"list", "timeline", "incidents", "owner", "status", "verify", "open", "check"}:
             return run(db, op, req)
         name = ".ingest.lock" if op == "ingest" else ".maintenance.lock"
         fd = os.open(LOCAL / name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
@@ -261,8 +286,8 @@ def dispatch(req):
 def main():
     os.umask(0o077)
     try:
-        raw = sys.stdin.buffer.read(8193)
-        require(len(raw) <= 8192, "request_too_large")
+        raw = sys.stdin.buffer.read(65537)
+        require(len(raw) <= 65536, "request_too_large")
         result = dispatch(json.loads(raw))
     except Fault as exc:
         result = {"error": str(exc)}

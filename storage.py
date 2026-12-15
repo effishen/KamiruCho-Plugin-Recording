@@ -1,10 +1,12 @@
 """Storage primitives for dedicated, exclusive directory grants."""
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import secrets
 import tempfile
 
 LOCAL = Path("/media")
@@ -68,6 +70,43 @@ def matches(path, digest, size):
         return os.fstat(src.fileno())
 
 
+def link_or_rename(source, target):
+    """Publish without replacement, including shares without hard links."""
+    try:
+        os.link(source, target, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSYS, errno.ENOTSUP, errno.EXDEV, errno.EPERM, errno.EACCES):
+            raise
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        # RENAME_NOREPLACE is the only safe rename mode for shared storage.
+        if libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 1):
+            code = ctypes.get_errno()
+            raise OSError(code, "atomic_publish")
+
+
+def probe(token, paired):
+    """Exercise actual commit semantics without sending a clip or pairing."""
+    identity = directory(ARCHIVE)
+    require(identity != directory(LOCAL), "overlap")
+    if paired or (ARCHIVE / MARKER).exists():
+        check_volume(token)
+    else:
+        require(not any(ARCHIVE.iterdir()), "destination_not_empty")
+    name = ".kc-check-" + secrets.token_hex(20)
+    data = secrets.token_bytes(8192)
+    write_bytes(ARCHIVE, name, data)
+    path = ARCHIVE / name
+    try:
+        with regular(path) as f:
+            require(f.read(len(data)+1) == data, "probe_integrity")
+        require(directory(ARCHIVE) == identity, "volume_changed")
+    finally:
+        path.unlink()
+        sync_dir(ARCHIVE)
+    return {"freeBytes": available(ARCHIVE), "sameDevice": identity[0] == directory(LOCAL)[0]}
+
+
 def publish(root, name, write, expected=None):
     """Flush, re-read and link atomically. Existing names are never replaced."""
     with tempfile.NamedTemporaryFile(dir=root, prefix=".kc-", suffix=".partial",
@@ -82,11 +121,13 @@ def publish(root, name, write, expected=None):
             os.fsync(stage.fileno())
             matches(tmp, digest, size)
             target = root / name
+            stage.close()
             try:
-                os.link(tmp, target, follow_symlinks=False)
+                link_or_rename(tmp, target)
             except FileExistsError:
                 pass
             matches(target, digest, size)
+            tmp.unlink(missing_ok=True)
             sync_dir(root)
             return digest, size
         finally:
@@ -125,11 +166,18 @@ def write_bytes(root, name, data):
     publish(root, name, write)
 
 
+def key(camera, start, end):
+    return hashlib.sha256(f"{camera}/{start}/{end}".encode()).hexdigest()
+
+
 def metadata(row, create=False):
     name = segment_name(row) + ".json"
     record = {"schema": 1, "file": segment_name(row), "camera": row["camera"],
               "start": row["start"], "end": row["end"], "bytes": row["bytes"],
               "sha256": row["digest"]}
+    if row["id"] != key(row["camera"], row["start"], row["end"]):
+        require(row["id"] == key(row["camera"], row["startMs"], row["endMs"]), "invalid_timing")
+        record.update(schema=2, startMs=row["startMs"], endMs=row["endMs"], fps=row["fps"])
     data = (json.dumps(record, sort_keys=True) + "\n").encode("ascii")
     if create and not (ARCHIVE / name).exists():
         write_bytes(ARCHIVE, name, data)
