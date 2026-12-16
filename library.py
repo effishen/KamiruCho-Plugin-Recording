@@ -129,10 +129,16 @@ def rebuild(db, cfg, remote, cursor):
     return dict(checked=seen, recovered=added, failed=failed, cursor=last if len(names)>seen else "")
 
 
+def retention(value, inherit=False):
+    require(type(value) is int and (value in (24, 72, 168, 336) or (inherit and value == 0)),
+            "invalid_number")
+    return value
+
+
 def configure(db, req, hours, reserve):
     policies = req.get("limits", {})
     require(isinstance(policies, dict) and len(policies) <= 128, "invalid_limits")
-    limits = [(UUID(cam).hex, number(v.get("hours", 0), 0, 87600),
+    limits = [(UUID(cam).hex, retention(v.get("hours", 0), inherit=True),
                number(v.get("quotaBytes", 0), 0, 2**56)) for cam, v in policies.items()]
     db.execute("BEGIN IMMEDIATE")
     try:
@@ -180,6 +186,30 @@ def due(db, cfg, remote, limit):
         ORDER BY (attempted>0 AND fault IS NOT NULL),expire DESC,end,id LIMIT ?
         """, (cfg["hours"], now, remote, limit))
     return rows.fetchall()
+
+
+def inventory(db, req):
+    """Enumerate eligible clips newest first, without opening any media or mounts."""
+    subjects = cameras(req, "allowed", 128)
+    require(subjects is not None and type(req.get("archive")) is bool, "invalid_scope")
+    limit = number(req.get("limit", 1024), 1, 2048)
+    params = [*subjects, number(req.get("since", 0), 0, 2**48)]
+    clauses = ["camera IN (" + ",".join("?" for _ in subjects) + ")", "end>=?"]
+    if not req["archive"]:
+        # Clips on both volumes can be read from the local copy.
+        clauses.append("state!='archive'")
+    before = req.get("before")
+    if before is not None:
+        require(type(before) is list and len(before) == 2 and type(before[1]) is str
+                and re.fullmatch("[0-9a-f]{64}", before[1]), "invalid_cursor")
+        clauses.append("(end,id)<(?,?)")
+        params.extend((number(before[0], 0, 2**48), before[1]))
+    sql = ("SELECT id,camera,start,end,state='archive' FROM clips INDEXED BY by_time WHERE "
+           + " AND ".join(clauses) + " ORDER BY end DESC,id DESC LIMIT ?")
+    rows = db.execute(sql, (*params, limit+1)).fetchall()
+    page = [tuple(row) for row in rows[:limit]]
+    cursor = [page[-1][3], page[-1][0]] if len(rows)>limit else None
+    return dict(clips=page, before=cursor)
 
 
 def query(db, req, timeline):

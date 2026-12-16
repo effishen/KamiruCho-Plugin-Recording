@@ -2,7 +2,7 @@
   "id": "effishen.recording",
   "publisher": "effishen",
   "packageType": "plugin",
-  "version": "0.1.0-dev.7",
+  "version": "0.1.0-dev.8",
   "apiMin": 1,
   "apiMax": 1,
   "platforms": [
@@ -35,9 +35,8 @@
     },
     "hours": {
       "type": "integer",
-      "minimum": 1,
-      "maximum": 168,
-      "default": 48
+      "enum": [24, 72, 168, 336],
+      "default": 168
     },
     "reserveBytes": {
       "type": "integer",

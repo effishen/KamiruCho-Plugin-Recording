@@ -40,7 +40,7 @@ def catalogue():
         PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS policy(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-            hours INTEGER NOT NULL DEFAULT 48,
+            hours INTEGER NOT NULL DEFAULT 168,
             reserve INTEGER NOT NULL DEFAULT 536870912,
             token TEXT NOT NULL, paired INTEGER NOT NULL DEFAULT 0
         );
@@ -176,7 +176,7 @@ def run(db, op, req):
                 "counts": dict(db.execute("SELECT state,count(*) FROM clips GROUP BY state")),
                 "faults": db.execute("SELECT count(*) FROM clips WHERE fault IS NOT NULL").fetchone()[0]}
     if op == "configure":
-        hours = integer(req.get("hours", cfg["hours"]), 1, 168)
+        hours = library.retention(req.get("hours", cfg["hours"]))
         reserve = integer(req.get("reserveBytes", cfg["reserve"]), 0, 2**63-1)
         library.configure(db, req, hours, reserve)
         return {"hours": hours, "reserveBytes": reserve}
@@ -225,6 +225,8 @@ def run(db, op, req):
             matches(ARCHIVE / name, row["digest"], row["bytes"])
             metadata(row)
         return {"state": row["state"], "bytes": row["bytes"]}
+    if op == "inventory":
+        return library.inventory(db, req)
     if op in {"list", "timeline"}:
         return library.query(db, req, op == "timeline")
     if op == "rebuild":
@@ -255,7 +257,7 @@ def run(db, op, req):
     raise Fault("unknown_operation")
 
 
-OPS = {"probe", "timeline", "rebuild", "incidents", "incident", "release", "owner", "delete",
+OPS = {"inventory", "probe", "timeline", "rebuild", "incidents", "incident", "release", "owner", "delete",
        "describe", "check", "pair", "configure", "ingest", "pin", "sweep", "rotate", "open", "list", "status", "verify"}
 
 
@@ -270,7 +272,7 @@ def dispatch(req):
     require(Path(__file__).resolve().parent == Path("/package"), "sandbox_required")
     db = catalogue()
     try:
-        if op in {"list", "timeline", "incidents", "owner", "status", "verify", "open", "check"}:
+        if op in {"inventory", "list", "timeline", "incidents", "owner", "status", "verify", "open", "check"}:
             return run(db, op, req)
         name = ".ingest.lock" if op == "ingest" else ".maintenance.lock"
         fd = os.open(LOCAL / name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
