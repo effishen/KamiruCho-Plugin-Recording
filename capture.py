@@ -1,6 +1,5 @@
 """Receive one assigned H.264 or HEVC stream over a framed pipe and close playable MP4 segments."""
 import fcntl
-from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -197,14 +196,16 @@ class PresentationClock:
             # At EOS the final picture has its own duration. Preserve the
             # complete video track, even when the source is slightly ahead.
             end = start + duration_ms
-            advance = end - round(time.time() * 1000)
-            if 0 < advance <= 1000 and not self.fixed:
-                start -= advance
-                end -= advance
-            elif 0 < advance <= 500:
-                # An earlier segment has pinned this start. Finish only once
-                # the last sample can be indexed without dating it ahead.
-                time.sleep(advance / 1000)
+        # A late audio track can split immediately at the next key frame.
+        # Keep that boundary whole, including when a sender's clock steps
+        # ahead. Never move a start that was fixed by the previous clip.
+        advance = end - round(time.time() * 1000)
+        if 0 < advance <= 1000 and not self.fixed:
+            self.wall -= advance / 1000
+            start = round((self.wall + begin) * 1000)
+            end = start + duration_ms if duration_ms is not None else round((self.wall + finish) * 1000)
+        elif 0 < advance <= 500:
+            time.sleep(advance / 1000)
         self.fixed = True
         return start, max(start + 1, min(end, round(time.time() * 1000)))
 
@@ -249,38 +250,88 @@ def recover(db, camera):
             notify("incomplete")
 
 
+def opening(first, source):
+    """Probe a bounded group without discarding any of its video packets."""
+    initial = [first]
+    limit = time.monotonic() + 1
+    size = len(first[2])
+    while time.monotonic() < limit and len(initial) < 192 and size < 4194304:
+        item = next(source, None)
+        if item is None:
+            break
+        initial.append(item)
+        if item[0] == 1:
+            break
+        size += len(item[2])
+    return initial
+
+
 def capture(camera, audio, orientation):
-    prefix = ".capture-" + camera + "-" + os.urandom(8).hex()
     db = catalogue()
-    room(db)
-    recover(db, camera)
-    source = frames()
-    # Wait for a parameter set or a random-access HEVC picture. Do not
-    # include audio received before the first decodable video.
-    start = next((frame for frame in source if random_access(frame)), None)
-    if start is None:
+    try:
+        room(db)
+        recover(db, camera)
+        source = frames()
+        # Ignore sound received before the first decodable picture.
+        start = next((frame for frame in source if random_access(frame)), None)
+        if start is None:
+            return
+        clock = PresentationClock()
+        initial = opening(start, source) if audio else [start]
+        # The existing muxer cannot change tracks once its MP4 header is
+        # written. Keep one input, writer lock and clock across a handover.
+        while initial:
+            if audio and initial[-1][0] != 1:
+                notify("audio_unavailable")
+            initial = write_segments(db, camera, orientation, audio, clock, start[1], initial, source)
+    finally:
         db.close()
-        return
+
+
+def write_segments(db, camera, orientation, requested, clock, origin, initial, source):
+    start = initial[0]
     hevc = start[0] == 3
-    clock = PresentationClock()
-    initial = [start]
-    if audio:
-        # A requested audio track may not exist. An unconnected audio input
-        # can produce an unreadable MP4. Bound the wait before opening it.
-        audio = False
-        limit = time.monotonic() + 1
-        size = len(start[2])
-        while time.monotonic() < limit and len(initial) < 192 and size < 4194304:
-            item = next(source, None)
-            if item is None:
-                break
-            initial.append(item)
+    audio = requested and initial[-1][0] == 1
+    prefix = ".capture-" + camera + "-" + os.urandom(8).hex()
+    offset = max(0, start[1] - origin) / SECOND
+    following = None
+
+    def packets():
+        nonlocal following
+        yield from initial
+        if not requested:
+            yield from source
+            return
+        if audio:
+            # A missing audio input can stall the muxer. Allow brief jitter
+            # then continue on a video-only segment at the next key frame.
+            received = time.monotonic()
+            for item in source:
+                if item[0] == 1:
+                    received = time.monotonic()
+                elif (time.monotonic() - received > 1.5 and item[1] > start[1]
+                      and random_access(item)):
+                    following = [item]
+                    return
+                yield item
+            return
+        # A late packet by itself is insufficient to change tracks. Confirm
+        # audio again after a new random access point. If it was transient,
+        # keep all buffered pictures on the current video-only track.
+        heard = False
+        for item in source:
             if item[0] == 1:
-                audio = True
-                break
-            size += len(item[2])
-        if not audio:
-            notify("audio_unavailable")
+                heard = True
+            elif heard and random_access(item) and item[1] > start[1]:
+                candidate = opening(item, source)
+                if candidate[-1][0] == 1:
+                    following = candidate
+                    return
+                heard = False
+                yield from candidate
+            else:
+                yield item
+
     pipe = pipeline(audio, prefix, orientation, hevc)
     bus = pipe.get_bus()
     inputs = [pipe.get_by_name("video"), pipe.get_by_name("audio")]
@@ -292,7 +343,11 @@ def capture(camera, audio, orientation):
 
     def publish(path, begin, finish, final=False):
         measured = None
-        if final:
+        begin += offset
+        finish += offset
+        if final and following:
+            finish = (following[0][1] - origin) / SECOND
+        elif final:
             try:
                 measured = video_duration(path)
             except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError,
@@ -334,7 +389,7 @@ def capture(camera, audio, orientation):
         elapsed = event.get_value("running-time") / SECOND
         if event.get_name().endswith("-opened"):
             opened[path] = elapsed
-            notify("writing")
+            notify("writing", audio=audio)
         elif event.get_name().endswith("-closed"):
             part = (path, opened.pop(path), elapsed)
             if draining:
@@ -351,7 +406,7 @@ def capture(camera, audio, orientation):
         require(pipe.set_state(Gst.State.PLAYING) != Gst.StateChangeReturn.FAILURE, "pipeline")
         first = start[1]
         checked = 0
-        for track, pts, data in chain(initial, source):
+        for track, pts, data in packets():
             require(track in (start[0], 1), "codec_changed")
             track = int(track == 1)
             if track and not audio:
@@ -362,7 +417,7 @@ def capture(camera, audio, orientation):
             buf = Gst.Buffer.new_wrapped(data)
             last[track] = max(last[track], pts - first)
             if track == 0:
-                clock.observe(last[track])
+                clock.observe(last[track] + max(0, first - origin))
             buf.pts = buf.dts = last[track]
             require(inputs[track].emit("push-buffer", buf) == Gst.FlowReturn.OK, "write")
             while msg := bus.pop():
@@ -375,11 +430,10 @@ def capture(camera, audio, orientation):
         while time.monotonic() < deadline:
             msg = bus.timed_pop(SECOND // 4)
             if msg is not None and handle(msg):
-                return
+                return following
         raise Fault("close_timeout")
     finally:
         pipe.set_state(Gst.State.NULL)
-        db.close()
 
 
 def main():

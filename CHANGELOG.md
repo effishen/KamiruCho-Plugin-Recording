@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-dev.9 · Development preview
+
+- Keep saving video if the microphone stream is unavailable at startup or stops during capture. Once compatible audio returns, close the video-only clip and start a clip with sound at a key frame. The camera connection and the timeline carry on across the change.
+- Report the audio track to Core 0.1.0-dev.23 so **Recordings → Settings** can show a per-camera warning and clear it on recovery.
+- Updating during capture briefly restarts recording. Verify a fresh clip on each selected camera after the update.
+
 ## 0.1.0-dev.8 · Development preview
 
 - Use 7 days by default for new installations. Choose 1, 3, 7 or 14 days globally or per camera.
