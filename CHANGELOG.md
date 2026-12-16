@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-dev.10 · Development preview
+
+- Prevent repeated or overlapping video and audio decode timestamps in new clips when a source clock catches up with an estimated timestamp. Keep the original compressed pictures and audio samples.
+- Existing clips stay unchanged. Updating during capture briefly restarts the selected writers. Check for fresh saves in **Recordings → Settings**.
+
 ## 0.1.0-dev.9 · Development preview
 
 - Keep saving video if the microphone stream is unavailable at startup or stops during capture. Once compatible audio returns, close the video-only clip and start a clip with sound at a key frame. The camera connection and the timeline carry on across the change.

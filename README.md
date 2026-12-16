@@ -13,7 +13,7 @@ Use KamiruCho Core 0.1.0-dev.22 or later with plugin API 1. The Linux host needs
 
 The worker has no camera credentials or network access. Grant History, Listen, Export and Delete separately in Core. Select clips for an incident to protect them. Use the timeline for synchronized review and the evidence editor for mute, region redaction and signed ZIP export.
 
-Timeline times are local estimates. The recorder uses the video clock to place pictures within a recording and checks the final video duration when capture stops. Buffering, device clock drift and network delay can affect alignment between cameras. Check the original clip before relying on a particular time.
+Timeline times are local estimates. The recorder uses the video clock to place pictures within a recording and checks the final video duration when capture stops. If two samples would share a decode time or a source timestamp slips behind the previous sample, the writer adjusts the conflicting time before writing the MP4. Existing files stay unchanged. Buffering, device clock drift and network delay can affect alignment between cameras. Check the original clip before relying on a particular time.
 
 ## Video quality
 

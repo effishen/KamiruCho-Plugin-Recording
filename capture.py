@@ -65,6 +65,42 @@ ORIENTATIONS = {
 }
 
 
+class SampleClock:
+    """Keep a track's decode times increasing after parsing and before splitting."""
+
+    def __init__(self, audio=False):
+        self.audio = audio
+        self.previous = None
+
+    def stamp(self, buf):
+        duration = buf.duration
+        if not 0 < duration < SECOND:
+            duration = 64 * Gst.MSECOND if self.audio else SECOND // 15
+        pts = buf.pts
+        dts = buf.dts if buf.dts != Gst.CLOCK_TIME_NONE else pts
+        if dts == Gst.CLOCK_TIME_NONE:
+            dts = 0 if self.previous is None else self.previous + duration
+        if pts == Gst.CLOCK_TIME_NONE:
+            pts = dts
+
+        # An inferred time can overtake the next source timestamp. Even
+        # distinct nanosecond values can round to the same MP4 track tick.
+        # Leave room for the next real sample without shifting the whole
+        # timeline. Preserve independent presentation times on reordered video.
+        minimum = SECOND // 16000 if self.audio else max(Gst.MSECOND, duration // 100 + 1)
+        if self.previous is not None and dts < self.previous + minimum:
+            step = max(minimum, min(duration // 2, dts + duration - self.previous))
+            fixed = self.previous + step
+            if pts == dts:
+                pts = fixed
+            dts = fixed
+        if buf.pts != pts:
+            buf.pts = pts
+        if buf.dts != dts:
+            buf.dts = dts
+        self.previous = dts
+
+
 def pipeline(with_audio, prefix, orientation, hevc):
     codec, framing, sample = ("h265", "au", "hvc1") if hevc else ("h264", "nal", "avc")
     tag = ORIENTATIONS[orientation]
@@ -82,29 +118,29 @@ def pipeline(with_audio, prefix, orientation, hevc):
             caps=application/x-rtp,media=audio,clock-rate=8000,encoding-name=PCMA
             ! rtppcmadepay ! alawdec ! audioconvert ! audioresample
             ! audio/x-raw,rate=16000,channels=1 ! avenc_aac bitrate=32000
-            ! aacparse ! queue max-size-time=3000000000 ! out.audio_0
+            ! aacparse name=sound ! queue max-size-time=3000000000 ! out.audio_0
         """
     pipe = Gst.parse_launch(parts)
-    # Some senders put supplemental NALs after an IDR. The parser can then
-    # emit an access unit without a presentation timestamp. Keep the bitstream
-    # intact and infer a missing time only on the muxing branch.
-    previous = None
+    video_clock = SampleClock()
 
-    def repair(_pad, info):
-        nonlocal previous
+    def video_sample(_pad, info):
         buf = info.get_buffer()
         # An EOF between a delimiter, SPS or PPS and the next picture can
         # flush only the headers. Such a buffer is not a video sample.
         if not has_picture(buf, hevc):
             return Gst.PadProbeReturn.DROP
-        if buf.pts == Gst.CLOCK_TIME_NONE:
-            duration = buf.duration if 0 < buf.duration < SECOND else SECOND // 15
-            buf.pts = buf.dts if buf.dts != Gst.CLOCK_TIME_NONE else (
-                previous + duration if previous is not None else 0)
-        previous = buf.pts
+        video_clock.stamp(buf)
         return Gst.PadProbeReturn.OK
 
-    pipe.get_by_name("parser").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, repair)
+    pipe.get_by_name("parser").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, video_sample)
+    if with_audio:
+        audio_clock = SampleClock(audio=True)
+
+        def audio_sample(_pad, info):
+            audio_clock.stamp(info.get_buffer())
+            return Gst.PadProbeReturn.OK
+
+        pipe.get_by_name("sound").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, audio_sample)
     out = pipe.get_by_name("out")
     # Hand completed fragments to the OS even on very low bitrate streams.
     # Otherwise a whole short clip can stay in the writer's memory.
