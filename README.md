@@ -19,11 +19,11 @@ Timeline times are local estimates. The recorder uses the video clock to place p
 
 Recording stores the camera's compressed video at the source resolution. The browser can play an HEVC recording through a local H.264 conversion up to 1080p. This leaves the original file and archive unchanged. Export the original for full quality. Its player must support the source codec. Turning off audio removes the audio track. Area redaction creates new video.
 
-Stop recording before you update. Update Core first. Review H.265 stream access on the plugin update screen and start recording again.
+Update Core first. Under **Settings → Plugins → Updates**, review the signed Recording package. Updating during capture briefly restarts the writers. Check **Recordings → Settings** for a fresh save on each camera.
 
 ## Camera orientation
 
-Select **Manage Kamirus → Edit → Orientation** and apply the camera setting. This closes the current segment on that camera. Capture resumes at the next usable key frame. A short gap can occur. New MP4 files carry the selected rotation or reflection in their display matrix. The original video stream and older clips stay unchanged. Use a player that supports MP4 display matrices.
+In **Settings → Cameras → Edit → Orientation**, choose the display adjustment. KamiruCho stores this setting locally. This closes the current segment on that camera. Capture resumes at the next usable key frame. A short gap can occur. New MP4 files carry the selected rotation or reflection in their display matrix. The original video stream and older clips stay unchanged. Use a player that supports MP4 display matrices.
 
 ## Storage
 

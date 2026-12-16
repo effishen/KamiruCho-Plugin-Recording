@@ -3,6 +3,7 @@
 ## 0.1.0-dev.8 · Development preview
 
 - Use 7 days by default for new installations. Choose 1, 3, 7 or 14 days globally or per camera.
+- Report expired and archived clip IDs to Core so search results follow storage changes.
 - Let Core enumerate eligible recordings for local indexing by camera and storage location. Listing the catalogue never mounts or reads the archive.
 
 ## 0.1.0-dev.7 · Development preview

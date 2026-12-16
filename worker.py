@@ -128,26 +128,31 @@ def sweep(db, cfg, req):
     limit = integer(req.get("limit", 64), 1, 256)
     rows = library.due(db, cfg, True, limit)
     result = {"checked": len(rows), "evicted": 0, "failed": 0}
+    moved = []
     for row in rows:
         state, fault = row["state"], None
         try:
             state = reconcile(row, cfg, volume)
-            result["evicted"] += int(state == "archive")
+            if state == "archive":
+                moved.append(row["id"])
+                result["evicted"] += 1
         except (Fault, OSError) as exc:
             fault = str(exc) if isinstance(exc, Fault) else "storage_io"
             log("archive", fault, row["id"])
             result["failed"] += 1
         db.execute("UPDATE clips SET state=?,attempted=?,fault=? WHERE id=?",
                    (state, time.time_ns(), fault, row["id"]))
+    if req.get("changes") is True:
+        result["changed"] = moved
     if result["failed"]:
         return result | {"error": "archive_incomplete"}
     return result
 
 
-def rotate(db, cfg):
+def rotate(db, cfg, changes):
     # Local-only expiry requires explicit opt-in from the administrator.
     require(not cfg["paired"], "archive_required")
-    removed = 0
+    removed = []
     for row in library.due(db, cfg, False, 128):
         path = LOCAL / segment_name(row)
         if path.exists():
@@ -158,8 +163,11 @@ def rotate(db, cfg):
         sync_dir(LOCAL)
         db.execute("DELETE FROM clips WHERE id=?", (row["id"],))
         log("expire", "local", row["id"])
-        removed += 1
-    return {"evicted": removed}
+        removed.append(row["id"])
+    result = {"evicted": len(removed)}
+    if changes:
+        result["changed"] = removed
+    return result
 
 
 def run(db, op, req):
@@ -201,7 +209,7 @@ def run(db, op, req):
         return {"pinned": req["value"]}
     if op == "rotate":
         require(req.get("localOnly") is True, "confirmation_required")
-        return rotate(db, cfg)
+        return rotate(db, cfg, req.get("changes") is True)
     if op == "open":
         row = clip(db, req["id"])
         name = segment_name(row)
