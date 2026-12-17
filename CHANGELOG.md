@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-dev.11 · Development preview
+
+- Build a reproducible .kcp file with Python alone. Core checks the SHA-256 checksum and asks you to review the source and permissions. No publisher keys are required.
+- Update to Core 0.1.0-dev.30 or later before installing this package. Worker permissions are unchanged.
+
 ## 0.1.0-dev.10 · Development preview
 
 - Prevent repeated or overlapping video and audio decode timestamps in new clips when a source clock catches up with an estimated timestamp. Keep the original compressed pictures and audio samples.

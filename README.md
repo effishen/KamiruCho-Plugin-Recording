@@ -4,9 +4,9 @@ This optional [KamiruCho](https://github.com/effishen/KamiruCho) plugin records 
 
 ## Setup
 
-Use KamiruCho Core 0.1.0-dev.22 or later with plugin API 1. The Linux host needs Python 3.11 or later with SQLite and GStreamer bindings, Bubblewrap with user namespaces, GStreamer 1.22 or later with the good, bad and libav plugins, and FFprobe. On Ubuntu the extra packages include `python3-gi`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-libav`, `bubblewrap` and `ffmpeg`.
+Use KamiruCho Core 0.1.0-dev.30 or later with plugin API 1. The Linux host needs Python 3.11 or later with SQLite and GStreamer bindings, Bubblewrap with user namespaces, GStreamer 1.22 or later with the good, bad and libav plugins, and FFprobe. On Ubuntu the extra packages include `python3-gi`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-libav`, `bubblewrap` and `ffmpeg`.
 
-1. As an administrator, open **Settings → Plugins → Add**. Choose the signed .kcp file from the release. You can also select a verified package in **Discover**.
+1. As an administrator, open **Settings → Plugins → Add**. Choose the .kcp file from the release. You can also select a local package in **Discover**.
 2. In **Recordings → Settings**, choose the cameras and whether to include audio. Video uses the shared main H.264 or H.265 (HEVC) stream. Supported audio is PCMA converted to AAC. If PCMA is missing when recording starts, the camera keeps recording video. If PCMA stops during capture, a sustained loss also switches recording to video only at a key frame. Core 0.1.0-dev.23 shows a warning for that camera in **Recordings → Settings**. When PCMA returns, a new clip starts with audio at a usable key frame. Earlier clips keep their original tracks. Check playback for audible sound. An audio track can carry silence.
 3. Choose a retention policy. Click **Start recording**. You can close the browser. To end recording, choose **Stop recording**.
 4. Open **Recordings** to filter by camera or local date, play a clip, change speed, protect a local copy or export an MP4. Clips appear when the recorder closes each segment, normally about every 20 seconds.
@@ -19,7 +19,7 @@ Timeline times are local estimates. The recorder uses the video clock to place p
 
 Recording stores the camera's compressed video at the source resolution. The browser can play an HEVC recording through a local H.264 conversion up to 1080p. This leaves the original file and archive unchanged. Export the original for full quality. Its player must support the source codec. Turning off audio removes the audio track. Area redaction creates new video.
 
-Update Core first. Under **Settings → Plugins → Updates**, review the signed Recording package. Updating during capture briefly restarts the writers. Check **Recordings → Settings** for a fresh save on each camera.
+Update Core first. Under **Settings → Plugins → Updates**, review the Recording package. Updating during capture briefly restarts the writers. Check **Recordings → Settings** for a fresh save on each camera.
 
 ## Camera orientation
 
@@ -37,7 +37,13 @@ The buffer requires a local Linux filesystem. The archive must support file and 
 
 ## Packaging
 
-The runtime package contains the manifest and four Python modules. The publisher signs the payload with both Ed25519 and ML-DSA-65 using OpenSSL 3.5 or later. Core checks its pinned public keys before installation and on startup. Unsigned source checkouts do not run automatically.
+Use Python 3.11 or later from a clean checkout. The output file must be new.
+
+```sh
+python3 -IB package.py KamiruCho-Plugin-Recording.kcp
+```
+
+The builder reports the file SHA-256 for comparison with the release asset. Only install packages from sources you trust. A checksum detects corruption and cannot identify the publisher. See [Extension API 1](https://github.com/effishen/KamiruCho/blob/main/EXTENSIONS.md).
 
 ## License
 
